@@ -1,0 +1,615 @@
+openapi: 3.1.0
+info:
+  title: InvestDash API
+  version: "1.0"
+  summary: Finanzas personales de un solo usuario (fondo de emergencia, presupuesto, tarjetas, ingreso en USD).
+  description: |
+    API local del backend Laravel de InvestDash. Ver `docs/API.md` para las convenciones con más detalle.
+
+    - **Sin autenticación**: solo responde a pedidos desde la propia máquina (127.0.0.1 / ::1). Cualquier otro
+      origen recibe `403`. Se abre con `INVESTDASH_API_ALLOW_REMOTE=true` (y entonces conviene sumar auth).
+    - **Dinero**: siempre `{ "amount": "1234.56", "currency": "ARS" }`, con `amount` como **string decimal**
+      (nunca float). Internamente se guarda en enteros de unidad menor. Excepción documentada: `/fund/state`.
+    - **Meses**: `AAAA-MM`. **Fechas**: `AAAA-MM-DD`.
+    - **Errores**: `422` con `{ "message", "errors"? }` para validación y reglas de negocio; `404` si no existe;
+      `409` en conflicto de revisión (`/fund/state`).
+    - **Idempotencia**: los `PUT` crean o actualizan la misma fila; importar o confirmar dos veces no duplica.
+servers:
+  - url: http://127.0.0.1:8000/api/v1
+    description: php artisan serve (el dev server de Vite lo proxea en /api/v1)
+
+tags:
+  - { name: Fondo, description: "Estado del fondo de emergencia (ajustes, aportes, saldos)" }
+  - { name: Presupuesto, description: "Disponible del mes, historial y escenarios" }
+  - { name: Cotización, description: "USD→ARS actual (oficial/manual) e histórica (conversiones de Budge)" }
+  - { name: Clasificación, description: "Fijo / variable / excluido por categoría o concepto" }
+  - { name: Ledger, description: "Cuentas, categorías y reporte de gasto" }
+  - { name: Ingreso, description: "Ingreso de Kunn por días hábiles de Madrid y cobros reales" }
+  - { name: Compromisos, description: "Cuotas y gastos comprometidos" }
+  - { name: Tarjetas, description: "Resúmenes de tarjeta (PDF), confirmación y conciliación" }
+  - { name: Inflación, description: "Inflación propia por categoría y proyección" }
+  - { name: Ahorro, description: "Balde de ahorro de mayor riesgo (sin instrumentos)" }
+
+components:
+  schemas:
+    Money:
+      type: object
+      required: [amount, currency]
+      properties:
+        amount: { type: string, pattern: '^-?\d+\.\d{2,6}$', examples: ["1572925.20"] }
+        currency: { type: string, enum: [ARS, USD, USDT] }
+    Month: { type: string, pattern: '^\d{4}-(0[1-9]|1[0-2])$', examples: ["2026-10"] }
+    Date: { type: string, format: date, examples: ["2026-10-22"] }
+    Error:
+      type: object
+      properties:
+        message: { type: string }
+        errors: { type: object, additionalProperties: { type: array, items: { type: string } } }
+    FxQuote:
+      type: object
+      properties:
+        buy: { type: string, examples: ["1550.0000"] }
+        sell: { type: string }
+        source: { type: string, enum: [manual, official] }
+        date: { $ref: '#/components/schemas/Date' }
+    AvailabilityOption:
+      type: object
+      properties:
+        key: { type: string, enum: [minimum, half_to_fund, complete_fund, keep_free, half_to_savings, all_to_savings] }
+        label: { type: string }
+        extra_to_fund: { $ref: '#/components/schemas/Money' }
+        extra_to_savings: { $ref: '#/components/schemas/Money' }
+        free: { $ref: '#/components/schemas/Money' }
+    InflationRate:
+      type: object
+      properties:
+        category_id: { type: integer }
+        category: { type: string }
+        currency: { type: string }
+        own_trend:
+          type: object
+          properties:
+            status: { type: string, enum: [ok, insufficient, implausible] }
+            monthly_percent: { type: [number, "null"] }
+            annual_percent: { type: [number, "null"] }
+            window_months: { type: integer }
+            recent: { $ref: '#/components/schemas/Money' }
+            prior: { $ref: '#/components/schemas/Money' }
+        override:
+          type: [object, "null"]
+          properties: { annual_percent: { type: number }, note: { type: [string, "null"] } }
+        effective:
+          type: object
+          properties:
+            source: { type: string, enum: [override, trend, none] }
+            monthly_percent: { type: number }
+            annual_percent: { type: number }
+  parameters:
+    MonthQuery: { name: month, in: query, required: false, schema: { $ref: '#/components/schemas/Month' } }
+    AsOf: { name: as_of, in: query, required: false, description: "Mes en curso (se usan los meses completos anteriores)", schema: { $ref: '#/components/schemas/Month' } }
+    UsdArs: { name: usd_ars, in: query, required: false, description: "Cotización puntual (what-if). Pisa la histórica y no se guarda.", schema: { type: string, pattern: '^\d+(\.\d{1,4})?$' } }
+  responses:
+    Validation: { description: "Validación o regla de negocio", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+    NotFound: { description: "No existe" }
+    NoContent: { description: "Hecho, sin cuerpo" }
+
+paths:
+  # ------------------------------------------------------------------ Fondo
+  /fund/state:
+    get:
+      tags: [Fondo]
+      summary: Estado del fondo (forma del JSON viejo del frontend)
+      description: Importes como números (contrato de compatibilidad con el frontend del fondo). `rev` es la revisión para el control optimista.
+      responses:
+        "200": { description: "`{ data: { rev, updated_at, state: { settings, contributions, balances } } }`" }
+        "404": { description: "El backend no tiene datos del fondo (correr `fund:import-legacy`)" }
+    put:
+      tags: [Fondo]
+      summary: Reemplaza el estado del fondo (control de revisión)
+      description: Exige la `rev` leída. Si otra pestaña guardó antes responde `409` con el estado vigente. Antes de escribir guarda una foto del estado anterior.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [rev, state]
+              properties:
+                rev: { type: integer, minimum: 0 }
+                state:
+                  type: object
+                  required: [contributions, balances, settings]
+                  properties:
+                    contributions:
+                      type: array
+                      items:
+                        type: object
+                        required: [id, date, amount, rate]
+                        properties:
+                          id: { type: integer }
+                          date: { $ref: '#/components/schemas/Date' }
+                          income: { type: number }
+                          amount: { type: number }
+                          rate: { type: number }
+                          alloc: { type: object, additionalProperties: { type: object, properties: { ars: { type: number }, units: { type: number } } } }
+                    balances: { type: object, additionalProperties: { type: number } }
+                    settings: { type: object }
+      responses:
+        "200": { description: "`{ data: { rev, updated_at } }`" }
+        "409": { description: "Revisión vieja. `{ message, data: { rev, updated_at, state } }`" }
+        "422": { $ref: '#/components/responses/Validation' }
+
+  # ------------------------------------------------------------------ Presupuesto
+  /availability:
+    get:
+      tags: [Presupuesto]
+      summary: Disponible del mes
+      description: |
+        libre = ingreso − aporte al fondo − comprometido − tarjetas − esencial. Ocasional y gustos NO se restan: se informan
+        en `references` (con `left_normal` = lo que queda si se gastan como siempre). `basis` elige de dónde sale lo gastado:
+        `previous` = el mes anterior, `average` = promedio de los últimos 3 meses con datos (un mes incompleto no se usa).
+        Las tarjetas salen del resumen confirmado que vence ese mes (o, si falta, de sus cuotas). Devuelve escenarios (`options`)
+        sin elegir ninguno, el fondo, las fuentes, alertas y advertencias. Los comprometidos estacionales van en `seasonal`.
+      parameters: [ { $ref: '#/components/parameters/MonthQuery' }, { $ref: '#/components/parameters/UsdArs' }, { name: basis, in: query, schema: { type: string, enum: [previous, average], default: average } } ]
+      responses:
+        "200":
+          description: Libre
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      month: { $ref: '#/components/schemas/Month' }
+                      available: { $ref: '#/components/schemas/Money' }
+                      deficit: { type: boolean }
+                      breakdown:
+                        type: object
+                        properties:
+                          income: { $ref: '#/components/schemas/Money' }
+                          fund_contribution: { type: object, properties: { pct: { type: number }, amount: { $ref: '#/components/schemas/Money' } } }
+                          fixed: { $ref: '#/components/schemas/Money' }
+                          installments: { $ref: '#/components/schemas/Money' }
+                      typical_variable: { $ref: '#/components/schemas/Money' }
+                      left_after_typical_variable: { $ref: '#/components/schemas/Money' }
+                      options: { type: array, items: { $ref: '#/components/schemas/AvailabilityOption' } }
+                      fund: { type: object }
+                      sources: { type: object, description: "income, fx, income_fx, spending_months, spending_fx" }
+                      alerts: { type: array, items: { type: object, properties: { code: { type: string }, message: { type: string } } } }
+                      seasonal: { type: [object, "null"] }
+                      warnings: { type: array, items: { type: string } }
+        "422": { description: "Falta cotización o parámetros inválidos" }
+  /availability/history:
+    get:
+      tags: [Presupuesto]
+      summary: Historial mes a mes (disponible vs. gasto real)
+      parameters:
+        - { name: months, in: query, schema: { type: integer, minimum: 1, maximum: 24, default: 6 } }
+        - { $ref: '#/components/parameters/UsdArs' }
+        - { name: basis, in: query, schema: { type: string, enum: [previous, average], default: average } }
+      responses:
+        "200": { description: "Lista de meses: income, fund_contribution, available (lo que calculaba la app), actual (gasto real por nivel), actual_total, real_left (Money o null), partial" }
+        "422": { $ref: '#/components/responses/Validation' }
+
+  # ------------------------------------------------------------------ Cotización
+  /fx:
+    get:
+      tags: [Cotización]
+      summary: Cotización en uso (la más reciente entre oficial y manual; a igual fecha, la manual)
+      responses:
+        "200": { description: "OK", content: { application/json: { schema: { type: object, properties: { data: { $ref: '#/components/schemas/FxQuote' } } } } } }
+        "422": { description: "No hay cotización cargada" }
+  /fx/manual:
+    put:
+      tags: [Cotización]
+      summary: Carga la cotización manual de hoy (por ejemplo la de Prex)
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [rate], properties: { rate: { type: string, pattern: '^\d+(\.\d{1,4})?$' } } } } } }
+      responses:
+        "200": { description: "`{ data: FxQuote }`" }
+        "422": { $ref: '#/components/responses/Validation' }
+    delete:
+      tags: [Cotización]
+      summary: Quita la cotización manual de hoy
+      responses: { "204": { $ref: '#/components/responses/NoContent' }, "404": { $ref: '#/components/responses/NotFound' } }
+  /fx/refresh:
+    post:
+      tags: [Cotización]
+      summary: Trae el dólar oficial de dolarapi.com (una fila por día)
+      responses:
+        "200": { description: "`{ data: FxQuote }`" }
+        "502": { description: "La fuente falló o devolvió datos inválidos" }
+  /fx/conversions:
+    get:
+      tags: [Cotización]
+      summary: Conversiones USD↔ARS reales (de Budge) y promedio de venta por mes
+      parameters:
+        - { name: from, in: query, schema: { $ref: '#/components/schemas/Date' } }
+        - { name: to, in: query, schema: { $ref: '#/components/schemas/Date' } }
+      responses:
+        "200": { description: "`{ data: { conversions: [...], monthly: { 'AAAA-MM': { sell_rate, conversions } } } }`" }
+        "422": { $ref: '#/components/responses/Validation' }
+
+  # ------------------------------------------------------------------ Clasificación
+  /classification/suggestions:
+    get:
+      tags: [Clasificación]
+      summary: Lo que todavía no tiene regla, con sugerencia y evidencia (no escribe nada)
+      parameters: [ { name: scope, in: query, schema: { type: string, enum: [category, concept] } } ]
+      responses: { "200": { description: "`{ data: [...], meta: { count } }`" } }
+  /classification/levels:
+    get:
+      tags: [Clasificación]
+      summary: Los 5 niveles de gasto con su significado y ejemplos (fuente única para recordar qué cargarle a cada uno)
+      responses: { "200": { description: "`{ data: [{ key, label, description, examples, counts_as_spending }] }` — committed, essential, occasional, discretionary, excluded" } }
+  /classification/concepts:
+    get:
+      tags: [Clasificación]
+      summary: TODOS los conceptos de gasto con su tipo vigente, de dónde viene la regla y cuánto pesan
+      parameters: [ { name: category_id, in: query, schema: { type: integer } } ]
+      responses: { "200": { description: "`{ data: [{ category, concept, currency, kind, rule: concept|category|null, rule_id, seasonal, occurrences, months_present, average_monthly, variation }] }`" } }
+  /kind-rules:
+    put:
+      tags: [Clasificación]
+      summary: Crea o actualiza una regla (idempotente)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [category_id, kind]
+              properties:
+                category_id: { type: integer }
+                kind: { type: string, enum: [committed, essential, occasional, discretionary, excluded] }
+                concept: { type: [string, "null"], description: "Sin concepto, la regla vale para toda la categoría" }
+                seasonal: { type: boolean, description: "Solo para comprometidos cuyo monto depende de la estación (luz, gas)" }
+      responses:
+        "201": { description: "Creada" }
+        "200": { description: "Actualizada" }
+        "422": { $ref: '#/components/responses/Validation' }
+  /kind-rules/{kindRule}:
+    delete:
+      tags: [Clasificación]
+      summary: Quita una regla
+      parameters: [ { name: kindRule, in: path, required: true, schema: { type: integer } } ]
+      responses: { "204": { $ref: '#/components/responses/NoContent' }, "404": { $ref: '#/components/responses/NotFound' } }
+
+  # ------------------------------------------------------------------ Ledger
+  /accounts:
+    get:
+      tags: [Ledger]
+      summary: Cuentas (billeteras) con su rol
+      responses: { "200": { description: "OK" } }
+    post:
+      tags: [Ledger]
+      summary: Alta de una cuenta/billetera
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string, maxLength: 80 }
+                currency: { type: [string, "null"], enum: [ARS, USD, USDT, null] }
+                role: { type: [string, "null"], enum: [fixed, available, other, null] }
+      responses: { "201": { description: Creada }, "422": { $ref: '#/components/responses/Validation' } }
+  /accounts/{account}:
+    put:
+      tags: [Ledger]
+      summary: Renombra una cuenta (el nombre es único)
+      parameters: [ { name: account, in: path, required: true, schema: { type: integer } } ]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [name], properties: { name: { type: string, maxLength: 80 } } } } } }
+      responses: { "200": { description: OK }, "404": { $ref: '#/components/responses/NotFound' }, "422": { $ref: '#/components/responses/Validation' } }
+    patch:
+      tags: [Ledger]
+      summary: Cambia el rol de una billetera (fixed / available / other / null)
+      parameters: [ { name: account, in: path, required: true, schema: { type: integer } } ]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [role], properties: { role: { type: [string, "null"] } } } } } }
+      responses: { "200": { description: "OK" }, "422": { $ref: '#/components/responses/Validation' } }
+  /categories:
+    get:
+      tags: [Ledger]
+      summary: Categorías con sus reglas de clasificación
+      responses: { "200": { description: OK } }
+    post:
+      tags: [Ledger]
+      summary: Crea una categoría
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [name], properties: { name: { type: string, maxLength: 80 } } } } } }
+      responses: { "201": { description: Creada }, "422": { description: Nombre repetido o inválido } }
+  /categories/{category}:
+    put:
+      tags: [Ledger]
+      summary: Renombra una categoría (si el nombre ya existe, usar fusionar)
+      parameters: [ { name: category, in: path, required: true, schema: { type: integer } } ]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [name], properties: { name: { type: string } } } } } }
+      responses: { "200": { description: OK }, "404": { $ref: '#/components/responses/NotFound' }, "422": { $ref: '#/components/responses/Validation' } }
+    delete:
+      tags: [Ledger]
+      summary: Borra una categoría SIN movimientos (sus reglas se van con ella)
+      parameters: [ { name: category, in: path, required: true, schema: { type: integer } } ]
+      responses: { "204": { $ref: '#/components/responses/NoContent' }, "404": { $ref: '#/components/responses/NotFound' }, "422": { description: Tiene movimientos } }
+  /categories/{category}/merge:
+    post:
+      tags: [Ledger]
+      summary: Pasa todos los movimientos (y las reglas que no choquen) a otra categoría y borra esta
+      parameters: [ { name: category, in: path, required: true, schema: { type: integer } } ]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [into_id], properties: { into_id: { type: integer } } } } } }
+      responses: { "200": { description: "`{ data: { moved, into_id } }`" }, "422": { $ref: '#/components/responses/Validation' } }
+  /transactions:
+    get:
+      tags: [Ledger]
+      summary: Movimientos del ledger con filtros, totales y paginación (más nuevo primero)
+      description: "`classification` sale de las reglas vigentes (concepto > categoría); un ingreso no se clasifica. `meta.totals` suma lo filtrado por moneda y tipo."
+      parameters:
+        - { $ref: '#/components/parameters/MonthQuery' }
+        - { name: from, in: query, schema: { $ref: '#/components/schemas/Date' } }
+        - { name: to, in: query, schema: { $ref: '#/components/schemas/Date' } }
+        - { name: category_id, in: query, description: "0 = sin categoría", schema: { type: integer } }
+        - { name: account_id, in: query, schema: { type: integer } }
+        - { name: kind, in: query, schema: { type: string, enum: [expense, income] } }
+        - { name: currency, in: query, schema: { type: string, enum: [ARS, USD, USDT] } }
+        - { name: classification, in: query, schema: { type: string, enum: [committed, essential, occasional, discretionary, excluded, unclassified] } }
+        - { name: origin, in: query, schema: { type: string, enum: [manual, imported, edited] } }
+        - { name: q, in: query, description: Texto en descripción o nota, schema: { type: string } }
+        - { name: page, in: query, schema: { type: integer, minimum: 1 } }
+        - { name: per_page, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
+      responses: { "200": { description: "`{ data: [...], meta: { total, page, per_page, pages, totals } }`" }, "422": { $ref: '#/components/responses/Validation' } }
+    post:
+      tags: [Ledger]
+      summary: Carga un movimiento a mano (queda en el lote "manual")
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [account_id, occurred_on, kind, amount, currency, description]
+              properties:
+                account_id: { type: integer }
+                category_id: { type: [integer, "null"] }
+                occurred_on: { $ref: '#/components/schemas/Date' }
+                kind: { type: string, enum: [expense, income] }
+                amount: { type: string, pattern: '^\d+(\.\d{1,6})?$', description: Positivo; el tipo da el signo }
+                currency: { type: string, enum: [ARS, USD, USDT] }
+                description: { type: string, maxLength: 255 }
+                note: { type: [string, "null"] }
+                is_pending: { type: boolean }
+      responses: { "201": { description: Creado }, "422": { $ref: '#/components/responses/Validation' } }
+  /transactions/{transaction}:
+    put:
+      tags: [Ledger]
+      summary: Edita un movimiento (solo los campos enviados)
+      description: "Los importados se pueden editar pero conservan su identidad original: reimportar el mismo CSV no los duplica. Quedan marcados `edited`."
+      parameters: [ { name: transaction, in: path, required: true, schema: { type: integer } } ]
+      requestBody: { content: { application/json: { schema: { type: object, properties: { account_id: { type: integer }, category_id: { type: [integer, "null"] }, occurred_on: { $ref: '#/components/schemas/Date' }, kind: { type: string }, amount: { type: string }, currency: { type: string }, description: { type: string }, note: { type: [string, "null"] }, is_pending: { type: boolean } } } } } }
+      responses: { "200": { description: OK }, "404": { $ref: '#/components/responses/NotFound' }, "422": { $ref: '#/components/responses/Validation' } }
+    delete:
+      tags: [Ledger]
+      summary: Borra un movimiento cargado a mano
+      description: Los importados no se borran (reimportar los traería de vuelta); si no son consumo, clasificar su concepto como excluido.
+      parameters: [ { name: transaction, in: path, required: true, schema: { type: integer } } ]
+      responses: { "204": { $ref: '#/components/responses/NoContent' }, "404": { $ref: '#/components/responses/NotFound' }, "422": { description: Es un movimiento importado } }
+  /reports/spending:
+    get:
+      tags: [Ledger]
+      summary: Gasto del mes por tipo, por categoría, moneda y rol de billetera (sin doble conteo de tarjetas con resumen confirmado)
+      parameters: [ { name: month, in: query, required: true, schema: { $ref: '#/components/schemas/Month' } } ]
+      responses: { "200": { description: "expenses_by_kind, budget_expense, income, by_wallet_role, by_category (sin lo excluido), card_payments_adjusted, card_payments_without_statement, unclassified_top" }, "422": { $ref: '#/components/responses/Validation' } }
+
+  # ------------------------------------------------------------------ Ingreso
+  /holidays:
+    get:
+      tags: [Ingreso]
+      summary: Feriados de Madrid (Comunidad + capital) de un año y su cobertura
+      parameters: [ { name: year, in: query, required: true, schema: { type: integer } } ]
+      responses: { "200": { description: "OK" }, "422": { $ref: '#/components/responses/Validation' } }
+  /income/projection:
+    get:
+      tags: [Ingreso]
+      summary: Ingreso esperado por mes trabajado (40 USD × días hábiles + 100 + 100) y escenario conservador
+      parameters:
+        - { name: from, in: query, schema: { $ref: '#/components/schemas/Month' } }
+        - { name: months, in: query, schema: { type: integer, minimum: 1, maximum: 24 } }
+        - { $ref: '#/components/parameters/UsdArs' }
+      responses: { "200": { description: "OK" }, "422": { $ref: '#/components/responses/Validation' } }
+  /income/collections:
+    get:
+      tags: [Ingreso]
+      summary: Cobros reales por mes trabajado, con la comisión de PayPal
+      responses: { "200": { description: "OK" } }
+  /income/collections/{workMonth}:
+    put:
+      tags: [Ingreso]
+      summary: Carga el total facturado y/o la comisión real de PayPal de un cobro
+      parameters: [ { name: workMonth, in: path, required: true, schema: { $ref: '#/components/schemas/Month' } } ]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                invoiced_gross: { type: [string, "null"], pattern: '^\d+(\.\d{1,2})?$' }
+                paypal_fee: { type: [string, "null"], pattern: '^\d+(\.\d{1,2})?$' }
+      responses: { "200": { description: "OK" }, "422": { $ref: '#/components/responses/Validation' } }
+
+  # ------------------------------------------------------------------ Compromisos
+  /commitments:
+    get:
+      tags: [Compromisos]
+      summary: Compromisos (cuotas) con su estado a un mes
+      parameters:
+        - { $ref: '#/components/parameters/AsOf' }
+        - { name: include_current, in: query, schema: { type: boolean } }
+        - { name: state, in: query, schema: { type: string, enum: [upcoming, active, finished] } }
+      responses: { "200": { description: "OK" } }
+    post:
+      tags: [Compromisos]
+      summary: Alta de un compromiso (ancla = "la cuota N se cobró en el mes M")
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, kind, currency, installment_amount, total_installments, installment_number, anchor_month]
+              properties:
+                name: { type: string }
+                kind: { type: string, enum: [installment, loan, other] }
+                currency: { type: string, enum: [ARS, USD] }
+                installment_amount: { type: string, examples: ["36707.48"] }
+                total_installments: { type: integer }
+                installment_number: { type: integer }
+                anchor_month: { $ref: '#/components/schemas/Month' }
+                account_id: { type: [integer, "null"] }
+                cancelled_from: { $ref: '#/components/schemas/Month' }
+                notes: { type: [string, "null"] }
+                external_ref: { type: [string, "null"], description: "Clave idempotente (la usan los resúmenes de tarjeta)" }
+      responses: { "201": { description: "Creado" }, "422": { $ref: '#/components/responses/Validation' } }
+  /commitments/projection:
+    get:
+      tags: [Compromisos]
+      summary: Peso mensual de las cuotas y cuándo se libera plata
+      parameters:
+        - { name: from, in: query, schema: { $ref: '#/components/schemas/Month' } }
+        - { name: months, in: query, schema: { type: integer, minimum: 1, maximum: 60 } }
+      responses: { "200": { description: "OK" } }
+  /commitments/{commitment}:
+    put:
+      tags: [Compromisos]
+      summary: Modifica un compromiso (solo los campos enviados; se valida el resultado final)
+      parameters: [ { name: commitment, in: path, required: true, schema: { type: integer } } ]
+      requestBody: { content: { application/json: { schema: { type: object } } } }
+      responses: { "200": { description: "OK" }, "404": { $ref: '#/components/responses/NotFound' }, "422": { $ref: '#/components/responses/Validation' } }
+    patch:
+      tags: [Compromisos]
+      summary: Igual que PUT
+      parameters: [ { name: commitment, in: path, required: true, schema: { type: integer } } ]
+      requestBody: { content: { application/json: { schema: { type: object } } } }
+      responses: { "200": { description: "OK" }, "404": { $ref: '#/components/responses/NotFound' }, "422": { $ref: '#/components/responses/Validation' } }
+    delete:
+      tags: [Compromisos]
+      summary: Baja de un compromiso
+      parameters: [ { name: commitment, in: path, required: true, schema: { type: integer } } ]
+      responses: { "204": { $ref: '#/components/responses/NoContent' }, "404": { $ref: '#/components/responses/NotFound' } }
+
+  # ------------------------------------------------------------------ Tarjetas
+  /statements:
+    get:
+      tags: [Tarjetas]
+      summary: Resúmenes importados
+      parameters:
+        - { name: status, in: query, schema: { type: string, enum: [proposed, confirmed] } }
+        - { name: issuer, in: query, schema: { type: string, enum: [naranja_x, visa, mastercard] } }
+      responses: { "200": { description: "OK" }, "422": { $ref: '#/components/responses/Validation' } }
+    post:
+      tags: [Tarjetas]
+      summary: Sube un PDF de resumen; queda como propuesta con sus controles de integridad
+      description: Identidad = emisor + fecha de cierre. Subir el mismo resumen otra vez responde `200` con `meta.action = duplicate`.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema: { type: object, required: [file], properties: { file: { type: string, format: binary, description: "PDF de hasta 5 MB" } } }
+      responses:
+        "201": { description: "Creado (`meta.action = created`)" }
+        "200": { description: "Ya existía (`meta.action = duplicate`)" }
+        "422": { description: "PDF ilegible, con contraseña o de un emisor desconocido" }
+  /statements/reconciliation:
+    get:
+      tags: [Tarjetas]
+      summary: Pagos que muestran los resúmenes y faltan en el ledger
+      responses: { "200": { description: "`{ data: { payments, unrecorded } }`" } }
+  /statements/{statement}:
+    get:
+      tags: [Tarjetas]
+      summary: Detalle (líneas, controles, cuotas futuras, pagos enlazados)
+      parameters: [ { name: statement, in: path, required: true, schema: { type: integer } } ]
+      responses: { "200": { description: "OK" }, "404": { $ref: '#/components/responses/NotFound' } }
+    delete:
+      tags: [Tarjetas]
+      summary: Borra un resumen (y sus líneas)
+      parameters: [ { name: statement, in: path, required: true, schema: { type: integer } } ]
+      responses: { "204": { $ref: '#/components/responses/NoContent' }, "404": { $ref: '#/components/responses/NotFound' } }
+  /statements/{statement}/confirm:
+    post:
+      tags: [Tarjetas]
+      summary: Confirma la propuesta (enlaza pagos y consumos, crea compromisos). Idempotente.
+      parameters: [ { name: statement, in: path, required: true, schema: { type: integer } } ]
+      requestBody: { content: { application/json: { schema: { type: object, properties: { force: { type: boolean, description: "Confirmar aunque algún control de integridad falle" } } } } } }
+      responses: { "200": { description: "OK" }, "422": { description: Controles en rojo sin `force` } }
+
+  # ------------------------------------------------------------------ Inflación
+  /inflation/rates:
+    get:
+      tags: [Inflación]
+      summary: Por categoría y moneda, tendencia propia, tasa fijada y tasa en uso
+      parameters: [ { $ref: '#/components/parameters/AsOf' } ]
+      responses:
+        "200": { description: "OK", content: { application/json: { schema: { type: object, properties: { data: { type: object, properties: { last_complete_month: { $ref: '#/components/schemas/Month' }, rates: { type: array, items: { $ref: '#/components/schemas/InflationRate' } } } } } } } } }
+        "422": { $ref: '#/components/responses/Validation' }
+  /inflation/overrides:
+    put:
+      tags: [Inflación]
+      summary: Fija la inflación anual de una categoría (pisa la tendencia propia)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [category_id, currency, annual_percent]
+              properties:
+                category_id: { type: integer }
+                currency: { type: string, enum: [ARS, USD, USDT] }
+                annual_percent: { type: number, minimum: -90, maximum: 1000 }
+                note: { type: [string, "null"] }
+      responses: { "201": { description: "Creada" }, "200": { description: Actualizada }, "422": { $ref: '#/components/responses/Validation' } }
+    delete:
+      tags: [Inflación]
+      summary: Quita la tasa fijada (vuelve la tendencia propia)
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [category_id, currency], properties: { category_id: { type: integer }, currency: { type: string } } } } } }
+      responses: { "204": { $ref: '#/components/responses/NoContent' }, "404": { $ref: '#/components/responses/NotFound' } }
+  /inflation/projection:
+    get:
+      tags: [Inflación]
+      summary: Gasto proyectado por categoría con su inflación (totales a 6/12/24 meses)
+      parameters:
+        - { $ref: '#/components/parameters/AsOf' }
+        - { name: months, in: query, schema: { type: integer, minimum: 1, maximum: 24, default: 12 } }
+      responses: { "200": { description: "by_currency: { monthly_total, horizons, categories }" }, "422": { $ref: '#/components/responses/Validation' } }
+
+  # ------------------------------------------------------------------ Ahorro
+  /savings:
+    get:
+      tags: [Ahorro]
+      summary: Resumen del balde (aportado, retirado, valor actual, resultado) y movimientos
+      responses: { "200": { description: "OK" } }
+  /savings/entries:
+    post:
+      tags: [Ahorro]
+      summary: Registra un aporte, un retiro o una tasación
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [type, date, amount]
+              properties:
+                type: { type: string, enum: [contribution, withdrawal, valuation] }
+                date: { $ref: '#/components/schemas/Date' }
+                amount: { type: string, pattern: '^\d+(\.\d{1,2})?$', description: "En tasación, el valor TOTAL del balde ese día" }
+                note: { type: [string, "null"] }
+      responses:
+        "201": { description: "`{ data: { id }, meta: { warnings } }` (avisa si el fondo de emergencia no está completo)" }
+        "422": { description: "Fecha futura, monto inválido o retiro mayor a lo que hay" }
+  /savings/entries/{entry}:
+    delete:
+      tags: [Ahorro]
+      summary: Borra un movimiento
+      parameters: [ { name: entry, in: path, required: true, schema: { type: integer } } ]
+      responses: { "204": { $ref: '#/components/responses/NoContent' }, "404": { $ref: '#/components/responses/NotFound' } }

@@ -1,0 +1,288 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* Sistema de diseño: DESIGN.md. Lienzo crema, coral como único acento de marca, superficies oscuras para "producto". */
+
+/* Variables de color: un juego por tema. Triplets RGB para que Tailwind pueda aplicar opacidad (bg-ink-700/40). */
+:root {
+  --c-canvas: 250 249 245;
+  --c-surface-soft: 245 240 232;
+  --c-surface-card: 239 233 222;
+  --c-surface-cream-strong: 232 224 210;
+  --c-surface-dark: 24 23 21;
+  --c-surface-dark-elevated: 37 35 32;
+  --c-surface-dark-soft: 31 30 27;
+  --c-hairline: 230 223 216;
+  --c-hairline-soft: 235 230 223;
+  --c-primary: 204 120 92;
+  --c-primary-active: 169 88 62;
+  --c-primary-disabled: 230 223 216;
+  --c-accent-teal: 93 184 166;
+  --c-accent-amber: 232 165 90;
+  --c-on-dark: 250 249 245;
+  --c-on-dark-soft: 160 157 150;
+  --c-ink-900: 250 249 245;
+  --c-ink-800: 239 233 222;
+  --c-ink-700: 245 240 232;
+  --c-ink-600: 230 223 216;
+  --c-ink-500: 217 208 195;
+  --c-ink-400: 196 186 169;
+  --c-slate-100: 20 20 19;
+  --c-slate-200: 37 37 35;
+  --c-slate-300: 61 61 58;
+  --c-slate-400: 92 90 84;
+  --c-slate-500: 119 116 108;
+  --c-slate-600: 160 157 150;
+  --c-slate-700: 196 186 169;
+  --c-blue-400: 169 88 62;
+  --c-blue-500: 169 88 62;
+  --c-blue-600: 204 120 92;
+  --c-blue-800: 227 185 168;
+  --c-blue-950: 246 230 223;
+  --c-emerald-200: 31 92 51;
+  --c-emerald-300: 37 107 60;
+  --c-emerald-400: 47 125 74;
+  --c-emerald-500: 93 184 114;
+  --c-emerald-800: 169 214 180;
+  --c-emerald-950: 227 241 230;
+  --c-red-200: 127 38 38;
+  --c-red-300: 156 48 48;
+  --c-red-400: 176 58 58;
+  --c-red-500: 198 69 69;
+  --c-red-800: 217 154 154;
+  --c-red-900: 233 188 188;
+  --c-red-950: 246 222 222;
+  --c-amber-200: 107 74 0;
+  --c-amber-300: 122 85 0;
+  --c-amber-400: 232 165 90;
+  --c-amber-500: 212 160 23;
+  --c-amber-800: 230 201 122;
+  --c-amber-950: 250 240 212;
+  --c-sky-200: 31 87 76;
+  --c-sky-300: 39 107 94;
+  --c-sky-400: 47 127 112;
+  --c-sky-800: 166 214 203;
+  --c-sky-950: 224 241 237;
+  --c-hero: 24 23 21;
+  --c-hero-line: 37 35 32;
+  --c-hero-inner: 37 35 32;
+  --c-footer: 24 23 21;
+  --c-chart-grid: 230 223 216;
+  --c-chart-tick: 142 139 130;
+  --c-chart-tick-strong: 119 116 108;
+  --c-chart-axis: 196 186 169;
+}
+
+.dark {
+  --c-canvas: 20 19 18;
+  --c-surface-soft: 26 25 23;
+  --c-surface-card: 31 30 27;
+  --c-surface-cream-strong: 46 44 40;
+  --c-surface-dark: 11 11 10;
+  --c-surface-dark-elevated: 52 49 45;
+  --c-surface-dark-soft: 31 30 27;
+  --c-hairline: 46 44 40;
+  --c-hairline-soft: 38 36 33;
+  --c-primary: 204 120 92;
+  --c-primary-active: 169 88 62;
+  --c-primary-disabled: 62 59 54;
+  --c-accent-teal: 93 184 166;
+  --c-accent-amber: 232 165 90;
+  --c-on-dark: 250 249 245;
+  --c-on-dark-soft: 160 157 150;
+  --c-ink-900: 20 19 18;
+  --c-ink-800: 31 30 27;
+  --c-ink-700: 37 35 32;
+  --c-ink-600: 46 44 40;
+  --c-ink-500: 62 59 54;
+  --c-ink-400: 84 79 73;
+  --c-slate-100: 250 249 245;
+  --c-slate-200: 232 228 220;
+  --c-slate-300: 207 202 192;
+  --c-slate-400: 160 157 150;
+  --c-slate-500: 142 139 130;
+  --c-slate-600: 108 106 100;
+  --c-slate-700: 74 72 67;
+  --c-blue-400: 224 138 108;
+  --c-blue-500: 204 120 92;
+  --c-blue-600: 204 120 92;
+  --c-blue-800: 110 60 44;
+  --c-blue-950: 52 33 27;
+  --c-emerald-200: 160 220 175;
+  --c-emerald-300: 127 209 150;
+  --c-emerald-400: 127 209 150;
+  --c-emerald-500: 93 184 114;
+  --c-emerald-800: 40 90 58;
+  --c-emerald-950: 25 45 33;
+  --c-red-200: 245 170 170;
+  --c-red-300: 240 150 150;
+  --c-red-400: 239 138 138;
+  --c-red-500: 198 69 69;
+  --c-red-800: 110 45 45;
+  --c-red-900: 80 35 35;
+  --c-red-950: 50 26 26;
+  --c-amber-200: 245 215 140;
+  --c-amber-300: 240 200 110;
+  --c-amber-400: 232 165 90;
+  --c-amber-500: 212 160 23;
+  --c-amber-800: 100 78 20;
+  --c-amber-950: 46 37 18;
+  --c-sky-200: 170 225 212;
+  --c-sky-300: 140 215 198;
+  --c-sky-400: 127 209 192;
+  --c-sky-800: 40 90 80;
+  --c-sky-950: 24 44 40;
+  --c-hero: 43 40 36;
+  --c-hero-line: 62 59 54;
+  --c-hero-inner: 52 49 45;
+  --c-footer: 11 11 10;
+  --c-chart-grid: 46 44 40;
+  --c-chart-tick: 142 139 130;
+  --c-chart-tick-strong: 160 157 150;
+  --c-chart-axis: 84 79 73;
+}
+
+@layer base {
+  html {
+    color-scheme: light;
+  }
+  html.dark {
+    color-scheme: dark;
+  }
+  body {
+    @apply bg-ink-900 font-sans text-slate-300 antialiased;
+    font-feature-settings: 'tnum' 1;
+  }
+  /* Los títulos son serif a peso 400 con tracking negativo ("más grande antes que más negrita"). */
+  h1,
+  h2,
+  h3 {
+    @apply font-display font-medium tracking-tight text-slate-100;
+  }
+  /* Oculta las flechas de los input[type=number] para que no rompan el layout. */
+  input[type='number']::-webkit-outer-spin-button,
+  input[type='number']::-webkit-inner-spin-button {
+    -webkit-appearance: none;
+    margin: 0;
+  }
+  input[type='number'] {
+    -moz-appearance: textfield;
+  }
+}
+
+@layer components {
+  /* feature-card: surface-card, radio 12, sin sombra */
+  .card {
+    @apply rounded-lg bg-ink-800 p-4 sm:p-6;
+  }
+  /* product-mockup-card-dark: el ritmo crema → oscuro. Dentro, los textos "oscuros" se invierten. */
+  .card-dark {
+    @apply rounded-lg p-4 text-on-dark sm:p-6;
+    background-color: rgb(var(--c-hero));
+  }
+  .card-dark h2,
+  .card-dark h3,
+  .card-dark .text-slate-100,
+  .card-dark .text-slate-200 {
+    color: #faf9f5;
+  }
+  .card-dark .text-slate-300,
+  .card-dark .text-slate-400,
+  .card-dark .text-slate-500 {
+    color: #a09d96;
+  }
+  .card-dark .text-emerald-400 {
+    color: #7fd196;
+  }
+  .card-dark .text-red-400 {
+    color: #ef8a8a;
+  }
+  .card-dark .border-ink-600,
+  .card-dark .border-ink-500 {
+    border-color: rgb(var(--c-hero-line));
+  }
+  .card-dark .divide-ink-600 > * + * {
+    border-color: rgb(var(--c-hero-line));
+  }
+  .card-dark .bg-ink-700\/40 {
+    background-color: rgb(var(--c-hero-inner));
+  }
+  /* Títulos de tarjeta: serif, no mayúsculas. */
+  .card-title {
+    @apply font-display text-xl font-medium tracking-tight text-slate-100;
+  }
+  /* caption-uppercase */
+  .label {
+    @apply mb-1.5 block text-xs font-medium uppercase tracking-[0.12em] text-slate-500;
+  }
+  /* text-input: canvas + hairline; foco = borde coral + aro coral al 15% */
+  .input {
+    @apply h-10 w-full rounded-md border border-ink-500 bg-canvas px-3.5 text-sm text-slate-100 outline-none
+           transition placeholder:text-slate-600 focus:border-primary focus:ring-[3px] focus:ring-primary/15;
+  }
+  .btn {
+    @apply inline-flex h-10 items-center justify-center gap-2 rounded-md px-5 text-sm font-medium
+           transition disabled:cursor-not-allowed disabled:opacity-50;
+  }
+  /* button-primary: coral; oscurece al presionar */
+  .btn-primary {
+    @apply btn bg-primary text-white active:bg-primary-active disabled:bg-primary-disabled disabled:text-slate-500 disabled:opacity-100;
+  }
+  /* button-secondary: canvas + hairline */
+  .btn-ghost {
+    @apply btn border border-ink-500 bg-canvas text-slate-100;
+  }
+  .btn-danger {
+    @apply btn border border-red-800 bg-red-950 text-red-300;
+  }
+  .btn-sm {
+    @apply !h-8 !px-3 !text-xs;
+  }
+  /* badge-pill */
+  .badge {
+    @apply inline-flex items-center rounded-full bg-ink-700 px-3 py-1 text-[13px] font-medium text-slate-200;
+  }
+  /* category-tab / category-tab-active */
+  .tab {
+    @apply whitespace-nowrap rounded-md px-3.5 py-2 text-sm font-medium text-slate-400 transition;
+  }
+  .tab-active {
+    @apply bg-ink-800 text-slate-100;
+  }
+  .num {
+    @apply font-mono tabular-nums;
+  }
+  /* Cifras grandes en serif, con números alineados (la old-style de Cormorant no sirve para finanzas). */
+  .display-num {
+    @apply font-display font-medium tracking-tight;
+    font-variant-numeric: lining-nums tabular-nums;
+    font-feature-settings: 'lnum' 1, 'tnum' 1;
+  }
+}
+
+/* Sliders de distribución */
+input[type='range'] {
+  @apply h-1.5 w-full cursor-pointer appearance-none rounded-full bg-ink-500;
+}
+input[type='range']::-webkit-slider-thumb {
+  @apply h-4 w-4 appearance-none rounded-full border-2 border-canvas bg-current;
+}
+input[type='range']::-moz-range-thumb {
+  @apply h-4 w-4 rounded-full border-2 border-canvas bg-current;
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-track {
+  background: rgb(var(--c-canvas));
+}
+::-webkit-scrollbar-thumb {
+  background: rgb(var(--c-ink-500));
+  border-radius: 6px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgb(var(--c-ink-400));
+}
